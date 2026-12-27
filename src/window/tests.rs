@@ -422,6 +422,9 @@ fn model_row(name: &str) -> Id {
 fn four_tabs_fit_the_narrowest_window() {
   let home = Home::new("window-tabs", &["parakeet-v3"]);
   let fake = Fake::default();
+  // Permissions with its mark: the widest.
+  let access = fake.access();
+  fake.log().access = Some(Access { microphone: Grant::Denied, ..access });
   let mut h = home.harness(&fake, Settings::default());
   let (w, side) = (SIDE_MIN + DETAIL_MIN, SIDE_MIN);
   h.resize(nimbo::Size::new(w, 600.0), 2.0);
@@ -2578,6 +2581,46 @@ fn permissions_ask_for_what_is_missing() {
   assert!(h.rect(Id::of("no-tray")).is_some(), "the desktop shows no tray icon");
 }
 
+/// Permissions' tab is marked while something needed there waits for a click, whatever tab is
+/// open: not once all is allowed, for the optional, during the model's download, or for typing
+/// with auto-paste off.
+#[test]
+fn the_permissions_tab_says_something_waits() {
+  let home = Home::new("window-permissions-mark", &["parakeet-v3"]);
+  let empty = Home::new("window-permissions-mark-empty", &[]);
+  let mac = cfg!(target_os = "macos");
+  let all = Access {
+    accessibility: true,
+    input_method: Some(InputMethod::Ready),
+    needs_admin: false,
+    microphone: Grant::Granted,
+    system_audio: Grant::Granted,
+    secure_input: false,
+    clipboard_unread: false,
+  };
+  let off = Access { input_method: Some(InputMethod::Disabled), ..all };
+  let running = Download::Running { done: 1, total: 2, rate: None };
+  let cases = [
+    ("all allowed", &home, all, true, None, false),
+    ("no microphone", &home, Access { microphone: Grant::Denied, ..all }, true, None, true),
+    ("typing off", &home, off, true, None, mac),
+    ("typing off, auto-paste off", &home, off, false, None, false),
+    ("optional", &home, Access { system_audio: Grant::Denied, ..all }, true, None, false),
+    ("no model", &empty, all, true, None, true),
+    ("downloading", &empty, all, true, Some(("parakeet-v3", running.clone())), false),
+    ("downloading another", &empty, all, true, Some(("gigaam-v3", running)), false),
+  ];
+  for (name, home, access, auto_paste, state, marked) in cases {
+    let fake = Fake::default();
+    fake.log().access = Some(access);
+    fake.log().states.extend(state);
+    let mut h = home.harness(&fake, Settings { auto_paste, ..Settings::default() });
+    h.app_mut().show(Page::Settings(Tab::General));
+    h.frame();
+    assert_eq!(h.a11y().contains("Needs your attention"), marked, "{name}: {}", h.a11y());
+  }
+}
+
 /// A file of its own as the model is the model step, done: nothing to download in its place.
 #[test]
 fn permissions_take_a_file_of_its_own_as_the_model() {
@@ -2665,7 +2708,9 @@ fn permissions_offer_typing_before_accessibility() {
   };
   assert!(
     below(&h)
-      && a11y.contains("For a single-key shortcut like fn, and to paste where typing fails."),
+      && a11y.contains(
+        "Only for a single-key shortcut like fn, and as a fallback: ⌘V in apps where typing fails."
+      ),
     "optional: {a11y}"
   );
   click(&mut h, Id::of("enable-typing"));

@@ -27,15 +27,16 @@ const NO_ADMIN: Localized =
   t!("Only an administrator can allow it on this Mac: the text isn't pasted.");
 /// The input method's row, before the click: macOS's sheet warns that an input source can read
 /// what is typed, so this says first that Wavo's reads nothing.
-const TYPING_WHY: Localized =
-  t!("macOS will warn that Wavo could read what you type. It doesn’t: it only adds your text.");
+const TYPING_WHY: Localized = t!(
+  "Wavo puts the text into the field itself, without the clipboard. macOS will warn that it could read what you type: it doesn’t."
+);
 /// After Enable…, while macOS's sheet waits.
 const TYPING_ALLOW: Localized =
   t!("Click Allow in System Settings. Wavo’s input source reads nothing you type.");
 /// Accessibility beside the input method: what it still does, and for a single key as the shortcut.
 const ACCESSIBILITY_LONE: Localized = t!("Needed for your shortcut, a single key.");
 const ACCESSIBILITY_WHY: Localized =
-  t!("For a single-key shortcut like fn, and to paste where typing fails.");
+  t!("Only for a single-key shortcut like fn, and as a fallback: ⌘V in apps where typing fails.");
 /// macOS 27.3+, which asks nothing: the steps in System Settings, by its own names.
 const ACCESSIBILITY_STEPS: Localized =
   t!("Click +, add Wavo and choose “Override System Protections”.");
@@ -47,8 +48,8 @@ const NO_TRAY: Localized = t!(
   "The desktop shows no tray icons, so Wavo’s menu is not there: open Wavo again from the apps \
   to get here. On GNOME, the AppIndicator extension shows them."
 );
-/// An exclamation mark, in a [Step::Blocked] circle.
-const BANG: Icon = Icon::new("M12 6.5v7M12 17.2v.3");
+/// An exclamation mark, in a [Step::Blocked] circle and on the page's tab.
+pub(super) const BANG: Icon = Icon::new("M12 6.5v7M12 17.2v.3");
 
 /// A permission's row: what it is, why it is asked, and what its button does.
 struct Row {
@@ -177,6 +178,7 @@ impl Wavo {
         Some(_) => {
           let why = if lone { ACCESSIBILITY_LONE } else { ACCESSIBILITY_WHY };
           let (why, ask) = match (a.needs_admin, prompts) {
+            _ if a.accessibility => (why.to_string(), None),
             (true, _) => (NO_ADMIN_TYPING.to_string(), None),
             (false, true) => (why.to_string(), ask),
             (false, false) => (format!("{why} {ACCESSIBILITY_STEPS}"), ask),
@@ -199,6 +201,33 @@ impl Wavo {
     rows
   }
 
+  /// Something here waits for a click before dictations work: a permission needed, or a model to
+  /// download. Its tab shows it. Not what only an administrator can allow, nor, with auto-paste
+  /// off, what only puts the text into other apps.
+  pub(super) fn permissions_wait(&self) -> bool {
+    let lone = matches!(Hotkey::parse(&self.settings.hotkey), Ok(Hotkey::Modifier(_)));
+    let unused = |id| match id {
+      "enable-typing" => !self.settings.auto_paste,
+      "allow-paste" => !self.settings.auto_paste && !lone,
+      _ => false,
+    };
+    let row = |r: &Row| r.needed && !r.done && r.ask.is_some() && !unused(r.id);
+    self.permission_list().iter().any(row) || self.model_waits()
+  }
+
+  /// Nothing transcribes and no download is on its way.
+  fn model_waits(&self) -> bool {
+    if self.transcribes() {
+      return false;
+    }
+
+    // Any of them: the first one here is used when none is chosen.
+    !crate::engine::models().chain(self.customs()).any(|m| {
+      let state = self.shell.download_state(m.name);
+      matches!(state, Some(Download::Running { .. } | Download::Preparing))
+    })
+  }
+
   fn permission_rows(&mut self, ui: &mut Ui, fs: &FormStyle, rows: Vec<Row>) {
     let a = self.access;
     let mut first = true;
@@ -213,7 +242,9 @@ impl Wavo {
         (false, None) => Step::Todo,
       };
       let row = FormRow::new(name.as_str()).tile(move |ui: &mut Ui, _: TextStyle| status(ui, step));
-      let row = if done { row } else { row.caption(why.as_str()) };
+      // Accessibility says what it is still for once allowed too: it was all the pasting before.
+      let says = !done || id == "allow-paste" && a.input_method.is_some();
+      let row = if says { row.caption(why.as_str()) } else { row };
       ui.form_row(fs, row, |ui| {
         let t = ui.theme();
         if done {
@@ -223,9 +254,8 @@ impl Wavo {
 
         let Some(ask) = ask else { return };
 
-        // The first step needed stands out; not typing where pasting delivers the text already.
-        let pastes = matches!(ask, Ask::Typing) && a.accessibility;
-        let ui = if needed && !pastes && std::mem::take(&mut first) {
+        // The first step needed stands out.
+        let ui = if needed && std::mem::take(&mut first) {
           ui.button_style(&BorderedProminentButtonStyle)
         } else {
           ui
