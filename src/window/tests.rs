@@ -852,9 +852,72 @@ fn general_says_what_advanced_sets() {
   assert!(tree.contains("\"Hold to talk.\""), "{tree}");
 }
 
-/// General has the seven settings, by name, in their order.
+/// The insert shortcut's row: its switch turns it off and on again, and keys the other shortcut has
+/// are not taken for either, which the row says until the next try.
 #[test]
-fn general_has_seven_settings() {
+fn the_two_shortcuts_are_never_the_same() {
+  let home = Home::new("window-insert-key", &["parakeet-v3"]);
+  let fake = Fake::default();
+  let keys = |fake: &Fake| {
+    let s = fake.log().settings.clone();
+    (s.hotkey, s.insert_hotkey)
+  };
+  let default = Settings::default();
+  let both = (default.hotkey.clone(), default.insert_hotkey.clone());
+  let mut h = home.harness(&fake, default);
+  h.app_mut().show(Page::Settings(Tab::General));
+  h.frame();
+  click(&mut h, Id::of("insert-on"));
+  assert_eq!(keys(&fake).1, None);
+  assert!(h.rect(Id::of("insert-hotkey")).is_none(), "off: no recorder");
+  click(&mut h, Id::of("insert-on"));
+  assert_eq!(keys(&fake), both);
+
+  let main =
+    if cfg!(target_os = "macos") { Modifiers::ALT } else { Modifiers::CONTROL | Modifiers::ALT };
+  for (row, note, taken) in
+    [("insert-hotkey", "insert-note", main), ("hotkey", "shortcut-note", main | Modifiers::SHIFT)]
+  {
+    click(&mut h, Id::of(row));
+    h.key(' ', taken);
+    h.frame();
+    assert_eq!(keys(&fake), both, "{row}");
+    let said = h.text(Id::of(note)).unwrap_or_default();
+    assert!(said.contains("already"), "{row}: {said}");
+    click(&mut h, Id::of(row));
+    assert!(h.rect(Id::of(note)).is_none(), "{row}: gone at the next try");
+    h.key(NamedKey::Escape, Modifiers::empty());
+    h.frame();
+  }
+
+  click(&mut h, Id::of("insert-hotkey"));
+  h.key('k', main);
+  h.frame();
+  let hotkey = keys(&fake).1.unwrap();
+  assert!(hotkey.ends_with("+k"), "{hotkey}");
+  click(&mut h, Id::of("insert-reset"));
+  assert_eq!(keys(&fake), both);
+}
+
+/// Whoever dictates with the insert shortcut's default can turn the insert on too: with the other's
+/// default.
+#[test]
+fn the_insert_turns_on_beside_its_default_taken() {
+  let home = Home::new("window-insert-taken", &["parakeet-v3"]);
+  let fake = Fake::default();
+  let default = Settings::default();
+  let hotkey = default.insert_hotkey.clone().unwrap();
+  let mut h = home.harness(&fake, Settings { hotkey, insert_hotkey: None, ..Settings::default() });
+  h.app_mut().show(Page::Settings(Tab::General));
+  h.frame();
+  click(&mut h, Id::of("insert-on"));
+  assert_eq!(fake.log().settings.insert_hotkey.as_ref(), Some(&default.hotkey));
+  assert!(h.rect(Id::of("insert-note")).is_none());
+}
+
+/// General has the eight settings, by name, in their order.
+#[test]
+fn general_has_eight_settings() {
   let home = Home::new("window-general", &["parakeet-v3"]);
   let fake = Fake::default();
   let mut h = home.harness(&fake, Settings::default());
@@ -866,6 +929,7 @@ fn general_has_seven_settings() {
     "Language",
     "Model",
     "Dictation shortcut",
+    "Insert last dictation",
     "Record calls",
     "Beta",
     "Open at login",
@@ -2728,6 +2792,12 @@ fn permissions_offer_typing_before_accessibility() {
   assert!(h.rect(Id::of("enable-typing")).is_none(), "{}", h.a11y());
   assert!(below(&h));
 
+  // The insert shortcut's too.
+  let insert_hotkey = Some("right_option".into());
+  h.app_mut().update(&Settings { insert_hotkey, ..Settings::default() }, &Status::default(), 0);
+  h.frame();
+  assert!(h.a11y().contains("Needed for your shortcut, a single key."), "{}", h.a11y());
+
   // A single key needs Accessibility: the row and the shortcut's note say so.
   h.app_mut().update(
     &Settings { hotkey: "fn".into(), ..Settings::default() },
@@ -2945,6 +3015,19 @@ fn every_page_renders() {
     h.app_mut().show(Page::Settings(Tab::General));
     h.frame();
     shot(&mut h, &format!("general-ignored-calls-{look}"));
+
+    // The insert shortcut off; another one refused; the narrowest window.
+    click(&mut h, Id::of("insert-on"));
+    shot(&mut h, &format!("general-insert-off-{look}"));
+    click(&mut h, Id::of("insert-on"));
+    click(&mut h, Id::of("insert-hotkey"));
+    let ctrl = if cfg!(target_os = "macos") { Modifiers::empty() } else { Modifiers::CONTROL };
+    h.key(' ', Modifiers::ALT | ctrl);
+    h.frame();
+    shot(&mut h, &format!("general-insert-same-{look}"));
+    h.resize(nimbo::Size::new(SIDE_MIN + DETAIL_MIN, 700.0), 2.0);
+    h.frame();
+    shot(&mut h, &format!("general-narrow-{look}"));
   }
 }
 
@@ -3125,7 +3208,9 @@ fn not_translated(dictations: &[(&str, i64)]) -> Vec<String> {
   names.extend(CALL.iter().map(|l| l.2.to_owned()));
   names.extend(crate::LANGUAGES.map(|l| l.1.to_owned()));
   names.push(crate::VERSION.to_owned());
-  names.extend(["Wavo", "Finder", "fn", "Space", "Ctrl", "Alt", "Option", "ANE"].map(Into::into));
+  names.extend(
+    ["Wavo", "Finder", "fn", "Space", "Ctrl", "Alt", "Shift", "Option", "ANE"].map(Into::into),
+  );
   names
 }
 

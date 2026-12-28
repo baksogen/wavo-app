@@ -21,7 +21,7 @@ use anyhow::{Context, Result};
 use nimbo::activity::{self, Activity, ActivityOptions};
 use nimbo::clipboard::{Clipboard, SystemClipboard};
 use nimbo::focus::{self, Focused};
-use nimbo::hotkey::{Hotkeys, Listener};
+use nimbo::hotkey::{Edge, Hotkeys, Listener};
 use nimbo::instance::{self, Claim, Instance};
 use nimbo::paste::{self, PORTAL_WAIT, Paste};
 use nimbo::permissions::{self, Access, Pane};
@@ -84,6 +84,12 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     }
   })
 }
+
+/// The hotkeys' places in [Hotkeys::set]: the dictation's, and the last dictation's insert.
+const DICTATE: usize = 0;
+const INSERT: usize = 1;
+/// From the insert shortcut's release on Wayland, which its first key up makes, to its last key up.
+const KEYS_UP: Duration = Duration::from_millis(300);
 
 struct App {
   tray: Tray<Action>,
@@ -244,9 +250,16 @@ fn start(
   let hotkeys = {
     let handle = handle.clone();
     Hotkeys::new(move |edge| {
-      if let Some(input) = Input::from_edge(edge) {
-        handle.input(input);
+      let which = match edge {
+        Edge::Down { which, .. } | Edge::Up { which, .. } | Edge::Aborted { which } => which,
+        _ => DICTATE,
+      };
+      match Input::from_edge(edge) {
+        Some(input) if which == INSERT => return insert_key(&handle, input),
+        Some(input) => handle.input(input),
+        None => {}
       }
+
       // The layout as the key goes down and up, ahead of its change, which nimbo tells once a
       // burst of them ends: a switch just before the release decides the recording.
       proxy().post(|_| _ = with_app(App::tell_keyboard));
@@ -340,7 +353,7 @@ fn start(
   let no_model = pick.active.is_none() && pick.other.as_ref().is_none_or(|(_, on)| !on);
   // Typing by the input method needs no Accessibility, but a modifier key alone as the hotkey does.
   let typing = input_method::bundled().is_some();
-  let modifier = !app.accessibility && !needs_admin() && modifier_alone(&saved.hotkey);
+  let modifier = !app.accessibility && !needs_admin() && saved.single_key();
   let mute = !app.delivers() && (typing || !needs_admin());
   let missing = mute || modifier || app.mic() != Access::Granted || no_model;
   let missing = missing || look_at_tray().is_some();
@@ -763,10 +776,20 @@ fn offers_typing(
   off && accessibility && settings.auto_paste && !settings.typing_offered
 }
 
-/// The hotkey is a modifier key alone (`fn`, `right_option`), which only the event tap hears: it
-/// needs Accessibility on macOS.
-fn modifier_alone(hotkey: &str) -> bool {
-  matches!(Hotkey::parse(hotkey), Ok(Hotkey::Modifier(_)))
+/// The insert shortcut's edge to the session. On Wayland its press goes once the keys had time to
+/// come up: the paste there, keys through the portal, would join the ones still held.
+fn insert_key(handle: &Handle, input: Input) {
+  if !nimbo::hotkey::start_asks() {
+    return handle.insert_key(input);
+  }
+
+  if let Input::KeyUp { .. } = input {
+    let handle = handle.clone();
+    proxy().after(KEYS_UP, move |_| {
+      handle.insert_key(Input::KeyDown { at: Instant::now(), repeat: false });
+      handle.insert_key(Input::KeyUp { at: Instant::now() });
+    });
+  }
 }
 
 /// Accessibility needs an administrator (the admin group, 80) to allow it: macOS. Asked once; a
@@ -988,7 +1011,10 @@ impl App {
 
     self.settle_notice(status.meeting.is_some());
 
-    let _ = self.hotkeys.set(&[Hotkey::parse(&update.settings.hotkey).ok()]); // its error shows in the menu
+    let insert = update.settings.insert_hotkey.as_deref();
+    let hotkeys = [Some(update.settings.hotkey.as_str()), insert];
+    let hotkeys = hotkeys.map(|h| h.and_then(|h| Hotkey::parse(h).ok()));
+    let _ = self.hotkeys.set(&hotkeys); // an error shows in the menu
     self.hotkeys.escape(status.state != Phase::Idle);
     let shown = self.hud.window.with(|h| h.mode()).unwrap_or(Mode::Hidden);
     let show = match status.state {
@@ -1026,7 +1052,7 @@ impl App {
         let before = self.update.as_ref().map(|u| &u.status);
         let (paste, took) =
           (self.pastes(&update.settings), update.settings.show_transcription_time);
-        match hud::after(status, before, paste, took) {
+        match hud::after(status, before, paste, took, self.insert_label().as_deref()) {
           Some(show) => show,
           // An error or the time shown stays for its time.
           None if matches!(shown, Mode::Error | Mode::Done) => return self.keep(update),
@@ -1279,10 +1305,29 @@ impl App {
   }
 
   fn copy_last(&mut self) {
-    let last = self.update.as_ref().and_then(|u| u.status.last.as_ref());
-    if let Some(last) = last.filter(|l| !l.text.is_empty()) {
-      SystemClipboard.write(last.text.as_str().into());
+    if let Some(text) = self.update.as_ref().and_then(|u| u.status.last_text.as_deref()) {
+      SystemClipboard.write(text.into());
     }
+  }
+
+  /// The insert shortcut as the platform writes it, while something hears it.
+  fn insert_label(&self) -> Option<String> {
+    let status = self.hotkeys.status();
+    let slot = status.slots.get(INSERT)?;
+    let heard = slot.fallback || status.listener == Listener::Active;
+    slot.hotkey.filter(|_| heard).map(|h| h.label())
+  }
+
+  /// Why the hotkey in place `which`, `hotkey` in the settings, does not work, with it. A listener
+  /// that failed with nothing else holding the hotkey leaves it dead (Windows' hook, X11's grab,
+  /// the portal missing or refused): why shows, and with the portal Allow the Hotkey… again.
+  fn hotkey_error(&self, which: usize, hotkey: &str) -> Option<(String, String)> {
+    let hotkeys = self.hotkeys.status();
+    let slot = hotkeys.slots.get(which).cloned().unwrap_or_default();
+    let dead = hotkeys.listener == Listener::Failed && !slot.fallback;
+    let refused = slot.error.or(hotkeys.listener_error.filter(|_| dead)).map(|e| e.to_string());
+    let unparsed = Hotkey::parse(hotkey).err().map(|e| e.to_string());
+    unparsed.or(refused).map(|e| (hotkey.to_owned(), e))
   }
 
   /// The menu's microphone `i`, as [App::refresh] listed them: the setting General shows.
@@ -1297,15 +1342,12 @@ impl App {
 
   fn warnings(&self, update: &Update) -> Vec<Warning> {
     let hotkeys = self.hotkeys.status();
-    let slot = hotkeys.slots.first().cloned().unwrap_or_default();
-    // A listener that failed with nothing else holding the hotkey leaves it dead (Windows' hook,
-    // X11's grab, the portal missing or refused): why shows, and with the portal Allow the
-    // Hotkey… again.
     let listening = matches!(hotkeys.listener, Listener::Starting | Listener::Active);
-    let dead = hotkeys.listener == Listener::Failed && !slot.fallback;
-    let refused = slot.error.or(hotkeys.listener_error.filter(|_| dead)).map(|e| e.to_string());
-    let unparsed = Hotkey::parse(&update.settings.hotkey).err().map(|e| e.to_string());
-    let modifier = modifier_alone(&update.settings.hotkey);
+    let insert = update.settings.insert_hotkey.as_deref();
+    let hotkey_error = self
+      .hotkey_error(DICTATE, &update.settings.hotkey)
+      .or_else(|| self.hotkey_error(INSERT, insert?));
+    let modifier = update.settings.single_key();
     let system = menu::System {
       // Nothing to ask for where only an administrator can allow it; with the input method only
       // for a modifier key alone as the hotkey.
@@ -1313,7 +1355,7 @@ impl App {
         || needs_admin()
         || input_method::bundled().is_some() && !modifier,
       no_typing: input_method::bundled().is_some() && !self.delivers(),
-      hotkey_error: unparsed.or(refused),
+      hotkey_error,
       hotkey_portal: nimbo::hotkey::start_asks() && !listening,
       paste_portal: focus::hidden() && !nimbo::paste::ready(),
       no_microphone: self.mic() != Access::Granted,
@@ -1323,7 +1365,7 @@ impl App {
         && !self.clipboard,
       secure_input: hotkeys.secure_input,
     };
-    menu::warnings(&system, &update.settings.hotkey, &update.status)
+    menu::warnings(&system, &update.status)
   }
 
   /// The icon and the menu.
