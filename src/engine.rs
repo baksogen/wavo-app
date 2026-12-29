@@ -13,6 +13,7 @@ use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use std::{fmt, thread};
@@ -169,16 +170,24 @@ impl Loader for Wavo {
 }
 
 /// `load` on `backend`, or on the CPU when the GPU doesn't open: wavo takes a GPU whose driver is
-/// patched in (OpenCore Legacy Patcher on an old Mac) for a working one, but it opens no device.
+/// patched in (OpenCore Legacy Patcher on an old Mac) for a working one, but it opens no device. An
+/// Intel Mac then stays on the CPU: each try there may take half a minute.
 fn or_cpu<T>(
   backend: Backend,
   load: impl Fn(Backend) -> Result<T, wavo::Error>,
 ) -> Result<T, wavo::Error> {
+  static NO_GPU: AtomicBool = AtomicBool::new(false);
+  if NO_GPU.load(Ordering::Relaxed) {
+    return load(Backend::Cpu);
+  }
+
   match load(backend) {
     Err(e @ (wavo::Error::Adapter(_) | wavo::Error::Device(_)))
       if backend != Backend::NeuralEngine =>
     {
       warn!("the GPU does not open, the CPU instead: {e}");
+      // Not on Apple silicon, where it would keep the Neural Engine off too.
+      NO_GPU.store(cfg!(all(target_os = "macos", target_arch = "x86_64")), Ordering::Relaxed);
       load(Backend::Cpu)
     }
     loaded => loaded,
