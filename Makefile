@@ -29,7 +29,7 @@ clean:
 	cargo clean
 
 # wavo-app
-.PHONY: bundle dist pack run run-copy install uninstall shots i18n fixtures test-models
+.PHONY: bundle universal dist pack run run-copy install uninstall shots i18n fixtures test-models
 
 APP := target/Wavo.app
 PROFILE := release
@@ -55,6 +55,19 @@ bundle: # target/Wavo.app from the release profile, or PROFILE; FLAVOR=dev: targ
 	$(if $(DEV),python3 scripts/dev-icon.py assets/icon.png $(DEV_ICON))
 	python3 scripts/input-method.py target/$(PROFILE)/wavo-input target/$(PROFILE) $(if $(DEV),$(DEV_ID))
 	shipo app --bin target/$(PROFILE)/wavo-app $(if $(DEV),$(DEV_ID) --icon $(DEV_ICON))
+
+# Needs rustup's cargo and both targets (`rustup target add x86_64-apple-darwin`).
+UNIVERSAL := target/universal
+
+universal: # target/Wavo.app for Apple silicon and Intel in one, from the release profile, or PROFILE
+	cargo build --locked --profile $(PROFILE) --target aarch64-apple-darwin --target x86_64-apple-darwin
+	mkdir -p $(UNIVERSAL)
+	for bin in wavo-app wavo-input; do \
+	  lipo -create target/aarch64-apple-darwin/$(PROFILE)/$$bin target/x86_64-apple-darwin/$(PROFILE)/$$bin \
+	    -output $(UNIVERSAL)/$$bin || exit 1; \
+	done
+	python3 scripts/input-method.py $(UNIVERSAL)/wavo-input $(UNIVERSAL)
+	shipo app --bin $(UNIVERSAL)/wavo-app
 
 dist: # T's binary in target/distrib/T, macOS's input method too, for CI (vladkens/actions/rust-build); pack makes the files
 	cargo build --locked --profile dist --target $(T)
