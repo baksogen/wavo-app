@@ -27,6 +27,7 @@ struct Log {
   /// All allowed unless set.
   access: Option<Access>,
   allowed: Vec<Pane>,
+  restarts: usize,
   /// Permissions' Enable… for typing, clicked.
   typing: usize,
   states: HashMap<&'static str, Download>,
@@ -84,6 +85,7 @@ impl Shell for Fake {
   fn access(&self) -> Access {
     let all = Access {
       accessibility: true,
+      asked: false,
       input_method: None,
       needs_admin: false,
       microphone: Grant::Granted,
@@ -96,6 +98,10 @@ impl Shell for Fake {
 
   fn allow(&self, pane: Pane) {
     self.log().allowed.push(pane);
+  }
+
+  fn restart(&self) {
+    self.log().restarts += 1;
   }
 
   fn enable_typing(&self) {
@@ -1148,6 +1154,27 @@ fn the_footer_fits_the_narrowest_window() {
   }
 }
 
+/// The version and the links stand under every settings page, at the same place and in the window
+/// at its lowest, where the pages scroll.
+#[test]
+fn the_foot_is_under_every_page() {
+  let home = Home::new("window-foot-pages", &["parakeet-v3"]);
+  let mut h = home.harness(&Fake::default(), Settings::default());
+  for height in [600.0, 440.0] {
+    h.resize(nimbo::Size::new(880.0, height), 2.0);
+    let mut first = None;
+    for (tab, _) in TAB_NAMES {
+      h.app_mut().show(Page::Settings(tab));
+      h.frame();
+      h.frame();
+      let ids = [Id::of("version"), Id::of(("link", "source")), Id::of(("link", "coffee"))];
+      let rects = ids.map(|id| h.rect(id).unwrap_or_else(|| panic!("{tab:?}: {id:?}")));
+      assert!(rects.iter().all(|r| r.y > 0.0 && r.y + r.h <= height), "{tab:?}: {rects:?}");
+      assert_eq!(*first.get_or_insert(rects), rects, "{tab:?}");
+    }
+  }
+}
+
 /// Once Wavo has been of use since it began to count, 50 dictations or a meeting's transcript, the
 /// sidebar asks for a star on GitHub, never before: Star on GitHub opens the repository, it and
 /// Already Starred put the plate away for good, its × until a later round, which counts again.
@@ -1615,11 +1642,11 @@ fn the_row_icons_download_stop_and_use() {
   assert!(h.rect(Id::of(("in-use", "gigaam-v3"))).is_some() && h.rect(use_v3).is_none());
 }
 
-/// The custom models of the tests: GigaAM-Dev's repository, [crate::testing::tiny_gguf] as its
+/// The custom models of the tests: GigaAM-Tuned's repository, [crate::testing::tiny_gguf] as its
 /// files.
-const DEV: &str = "alesha-pro/GigaAM-Dev-GGUF";
-const DEV_LINK: &str = "https://huggingface.co/alesha-pro/GigaAM-Dev-GGUF";
-const DEV_FILES: [&str; 2] = ["GigaAM-Dev-10K-Q8_0.gguf", "GigaAM-Dev-Q8_0.gguf"];
+const DEV: &str = "someone/GigaAM-Tuned-GGUF";
+const DEV_LINK: &str = "https://huggingface.co/someone/GigaAM-Tuned-GGUF";
+const DEV_FILES: [&str; 2] = ["GigaAM-Tuned-10K-Q8_0.gguf", "GigaAM-Tuned-Q8_0.gguf"];
 
 /// The custom model `file` of [DEV] as Add Model's check finds it: made from a cache of its own,
 /// the Hub's stand-in, not the window's.
@@ -1726,7 +1753,7 @@ fn add_model_checks_a_link_and_lists_its_files() {
   assert_eq!(h.rect(card).unwrap().h, high, "a file it can't run");
 
   // The link could not be checked.
-  let why = "Could not check the link: alesha-pro/GigaAM-Dev-GGUF: no such model repository";
+  let why = "Could not check the link: someone/GigaAM-Tuned-GGUF: no such model repository";
   fake.log().check = Some(Check::Failed(DEV_LINK.into(), why.into()));
   h.frame();
   assert_eq!(h.text(Id::of("model-check-error")), Some(why));
@@ -1853,7 +1880,7 @@ fn add_model_downloads_a_file_a_layout_names() {
 fn a_custom_model_is_listed_used_and_deleted() {
   let home = Home::new("window-custom", &["gigaam-v3", "parakeet-v3"]);
   let m = home.custom(DEV_FILES[1]);
-  assert_eq!(m.name, "alesha-pro/GigaAM-Dev-GGUF/GigaAM-Dev-Q8_0.gguf");
+  assert_eq!(m.name, "someone/GigaAM-Tuned-GGUF/GigaAM-Tuned-Q8_0.gguf");
   let fake = Fake::default();
   let mut h =
     home.harness(&fake, Settings { model: Some("gigaam-v3".into()), ..Settings::default() });
@@ -1862,9 +1889,9 @@ fn a_custom_model_is_listed_used_and_deleted() {
   let row = model_row(m.name);
   assert_eq!(listed(&h)[0], m.name);
   assert!(h.rect(row.key("custom")).is_some(), "the badge");
-  let line = r#"row "GigaAM-Dev-Q8_0 Based on GigaAM v3 CTC · Russian · 175 KB · ANE""#;
+  let line = r#"row "GigaAM-Tuned-Q8_0 Based on GigaAM v3 CTC · Russian · 175 KB · ANE""#;
   assert!(h.a11y().lines().any(|l| l.trim() == line), "{}", h.a11y());
-  assert!(h.a11y().contains(r#"desc "From alesha-pro/GigaAM-Dev-GGUF on Hugging Face""#));
+  assert!(h.a11y().contains(r#"desc "From someone/GigaAM-Tuned-GGUF on Hugging Face""#));
   models_tab(&mut h, "en");
   assert!(h.rect(row).is_none(), "not under a language it doesn't know");
   models_tab(&mut h, "ru");
@@ -1910,14 +1937,14 @@ fn a_custom_model_is_listed_used_and_deleted() {
   h.context_menu(Some("Show on Hugging Face")).expect("the row's menu");
   h.frame();
   h.frame();
-  assert_eq!(fake.log().urls, ["https://huggingface.co/alesha-pro/GigaAM-Dev-GGUF"]);
+  assert_eq!(fake.log().urls, ["https://huggingface.co/someone/GigaAM-Tuned-GGUF"]);
   h.right_click(r.x + 40.0, r.y + r.h / 2.0);
   h.frame();
   h.context_menu(Some("Delete…")).expect("the row's menu");
   h.frame();
   h.frame();
   let ask = h.app().ask.as_ref().expect("the dialog");
-  assert_eq!(ask.title, "Delete GigaAM-Dev-Q8_0?");
+  assert_eq!(ask.title, "Delete GigaAM-Tuned-Q8_0?");
   confirm(&mut h);
   assert_eq!(fake.log().deleted, [m.name]);
 }
@@ -1933,11 +1960,11 @@ fn a_custom_model_gone_is_as_a_built_in_one_gone() {
   let note = h.app().model_note();
   assert_eq!(
     note.as_deref(),
-    Some("GigaAM-Dev-Q8_0 is not on disk: Parakeet v3 transcribes instead.")
+    Some("GigaAM-Tuned-Q8_0 is not on disk: Parakeet v3 transcribes instead.")
   );
   h.app_mut().show(Page::Settings(Tab::General));
   h.frame();
-  assert!(h.a11y().contains("GigaAM-Dev-Q8_0 (not on disk)"), "{}", h.a11y());
+  assert!(h.a11y().contains("GigaAM-Tuned-Q8_0 (not on disk)"), "{}", h.a11y());
   models_tab(&mut h, "");
   assert!(h.rect(model_row(m.name)).is_none(), "neither on disk nor downloading");
 }
@@ -1968,7 +1995,7 @@ fn a_custom_model_gone_alone_asks_for_a_model() {
   let custom = note(dev_model(DEV_FILES[1]).name);
   assert_eq!(
     custom.as_deref(),
-    Some("GigaAM-Dev-Q8_0 is not on disk: download a model in Models.")
+    Some("GigaAM-Tuned-Q8_0 is not on disk: download a model in Models.")
   );
   let wavos = note("parakeet-v3");
   assert_eq!(wavos.as_deref(), Some("Parakeet v3 is not on disk: download it again in Models."));
@@ -2608,6 +2635,7 @@ fn permissions_ask_for_what_is_missing() {
   let fake = Fake::default();
   let none = Access {
     accessibility: false,
+    asked: false,
     input_method: None,
     needs_admin: false,
     microphone: Grant::NotDetermined,
@@ -2656,6 +2684,7 @@ fn the_permissions_tab_says_something_waits() {
   let mac = cfg!(target_os = "macos");
   let all = Access {
     accessibility: true,
+    asked: false,
     input_method: Some(InputMethod::Ready),
     needs_admin: false,
     microphone: Grant::Granted,
@@ -2755,6 +2784,7 @@ fn permissions_offer_typing_before_accessibility() {
   let fake = Fake::default();
   let none = Access {
     accessibility: false,
+    asked: false,
     input_method: Some(InputMethod::NotInstalled),
     needs_admin: false,
     microphone: Grant::Granted,
@@ -2835,6 +2865,51 @@ fn permissions_offer_typing_before_accessibility() {
   assert!(h.a11y().contains("Accessibility"), "{}", h.a11y());
 }
 
+/// Allowed in System Settings, and a running Wavo may not see it: back in the window, its row
+/// offers a restart beside its button; not before the person was sent there, nor once it shows.
+#[test]
+fn accessibility_unseen_offers_a_restart() {
+  if !cfg!(target_os = "macos") {
+    return;
+  }
+
+  let home = Home::new("window-permissions-restart", &["parakeet-v3"]);
+  let fake = Fake::default();
+  let mut access = Access {
+    accessibility: false,
+    asked: false,
+    input_method: Some(InputMethod::Ready),
+    needs_admin: false,
+    microphone: Grant::Granted,
+    system_audio: Grant::Granted,
+    secure_input: false,
+    clipboard_unread: false,
+  };
+  fake.log().access = Some(access);
+  let mut h = home.harness(&fake, Settings { hotkey: "fn".into(), ..Settings::default() });
+  h.app_mut().show(Page::Settings(Tab::Permissions));
+  let restart = Id::of("restart");
+  let back = |h: &mut Harness<Wavo>, access| {
+    fake.log().access = Some(access);
+    h.event(Event::Focus(false));
+    h.event(Event::Focus(true));
+    h.frame();
+  };
+  back(&mut h, access);
+  assert!(h.rect(restart).is_none(), "never sent there: {}", h.a11y());
+
+  access.asked = true;
+  back(&mut h, access);
+  assert!(h.a11y().contains("Already allowed it?"), "{}", h.a11y());
+  assert!(h.rect(Id::of("allow-paste")).is_some(), "the way back there stays");
+  click(&mut h, restart);
+  assert_eq!(fake.log().restarts, 1);
+
+  access.accessibility = true;
+  back(&mut h, access);
+  assert!(h.rect(restart).is_none(), "{}", h.a11y());
+}
+
 /// Permissions with the input method, at the window's narrowest: a first launch, Enable…
 /// clicked, a person who allowed Accessibility before, a single key as the shortcut and an
 /// account that isn't an administrator; with `WAVO_SHOTS` set (`make shots`), written there as
@@ -2845,6 +2920,7 @@ fn every_typing_state_renders() {
   let dir = std::env::var_os("WAVO_SHOTS").map(PathBuf::from);
   let base = Access {
     accessibility: false,
+    asked: false,
     input_method: Some(InputMethod::NotInstalled),
     needs_admin: false,
     microphone: Grant::NotDetermined,
@@ -2864,6 +2940,12 @@ fn every_typing_state_renders() {
       false,
     ),
     ("lone-key", Access { input_method: ready, microphone: Grant::Granted, ..base }, "fn", false),
+    (
+      "unseen",
+      Access { asked: true, input_method: ready, microphone: Grant::Granted, ..base },
+      "fn",
+      false,
+    ),
     (
       "no-admin",
       Access { input_method: ready, needs_admin: true, microphone: Grant::Granted, ..base },
@@ -2970,6 +3052,7 @@ fn every_page_renders() {
     let fake = Fake::default();
     fake.log().access = Some(Access {
       accessibility: false,
+      asked: false,
       input_method: None,
       needs_admin: false,
       microphone: Grant::Granted,
@@ -2993,6 +3076,7 @@ fn every_page_renders() {
     let fake = Fake::default();
     fake.log().access = Some(Access {
       accessibility: false,
+      asked: false,
       input_method: None,
       needs_admin: true,
       microphone: Grant::Denied,
