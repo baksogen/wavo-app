@@ -29,7 +29,7 @@ clean:
 	cargo clean
 
 # wavo-app
-.PHONY: bundle universal dist pack run run-copy install uninstall shots i18n fixtures test-models
+.PHONY: bundle universal release-mac dist pack run run-copy install uninstall shots i18n fixtures test-models
 
 APP := target/Wavo.app
 PROFILE := release
@@ -68,6 +68,18 @@ universal: # target/Wavo.app for Apple silicon and Intel in one, from the releas
 	done
 	python3 scripts/input-method.py $(UNIVERSAL)/wavo-input $(UNIVERSAL)
 	shipo app --bin $(UNIVERSAL)/wavo-app
+
+# CI builds no Mac app, and its publish job deletes the dev release's files it didn't make: this
+# waits for the pushed commit's run, then adds the app. Needs `gh` logged in.
+MAC_ZIP := target/Wavo-dev-macos-universal.zip
+ORIGIN = $(shell git remote get-url origin)
+
+release-mac: universal # the universal app, signed on this Mac, into the dev release of the pushed commit
+	rm -f $(MAC_ZIP)
+	ditto -c -k --keepParent $(APP) $(MAC_ZIP)
+	run=$$(gh run list -R $(ORIGIN) -w main -c $$(git rev-parse HEAD) -L 1 --json databaseId --jq '.[].databaseId') && \
+	  test -n "$$run" && gh run watch $$run -R $(ORIGIN) --interval 30 --exit-status > /dev/null
+	gh release upload dev $(MAC_ZIP) -R $(ORIGIN) --clobber
 
 dist: # T's binary in target/distrib/T, macOS's input method too, for CI (vladkens/actions/rust-build); pack makes the files
 	cargo build --locked --profile dist --target $(T)
