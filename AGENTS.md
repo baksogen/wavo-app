@@ -8,8 +8,19 @@ The dictation app (`wavo-app`, `publish = false`) for macOS, Windows and Linux: 
 - To build against a local wavo checkout, add a `[patch.crates-io]` to `.cargo/config.toml` and never commit it.
 - The packer is the [shipo](https://github.com/vladkens/shipo) CLI, installed by `cargo install --locked shipo`; Cargo.toml's `[package.metadata.shipo]` is its config.
 - Build and test with the `release` profile (`--release --locked`, as the Makefile does) so everything builds once; the `dist` profile is only for `make dist` in CI.
-- cargo-solo is only for the lint: `cargo solo clippy` runs only in `make check CROSS=…` (CI's cross clippy of the macOS and Windows code from Linux); the Windows and Linux release files are built by each target's own runner, never cross-compiled; CI builds no Mac app: `make release-mac` builds the universal one on the person's Mac and adds it to the dev release after the push.
+- cargo-solo is only for the lint: `cargo solo clippy` runs only in `make check CROSS=…` (CI's cross clippy of the macOS and Windows code from Linux); the Windows and Linux release files are built by each target's own runner, never cross-compiled, the Mac app on the person's Mac ([Dev release](#dev-release)).
 - Release CI: the build jobs only compile and get no secrets (third-party build scripts run there); packing and signing happen only in the one publish job on Ubuntu (`make pack`, run by vladkens/actions rust-publish), never as an installer or signing step per build runner; the publish job compiles nothing: it downloads the packer, the person's own shipo, as the prebuilt Linux binary of its latest release; no Wine.
+
+## Dev release
+
+Every push to `main` of the fork (`origin`) updates the `dev` pre-release: CI builds Windows and Linux, and its publish job deletes every other file there, the Mac app too. So each push takes these steps:
+
+1. Commit everything: `make release-mac` builds the working tree, and uncommitted changes make the version `-dirty`.
+2. `git push origin main`.
+3. `PATH="$HOME/.cargo/bin:$PATH" make release-mac` (rustup's cargo before Homebrew's, which has no x86_64 target): it builds and signs the universal app, waits for the commit's CI run and uploads the app. If CI failed, fix or rerun it, then repeat this step.
+4. Done when `gh release view dev -R baksogen/wavo-app` lists `Wavo-dev-macos-universal.zip` beside the Windows and Linux files.
+
+The app is signed with the person's Developer ID but not notarized: another Mac may ask to allow its first launch.
 
 ## Rules
 
